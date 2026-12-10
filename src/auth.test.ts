@@ -87,3 +87,19 @@ test("unknown routes return a generic 404", async () => {
     assert.equal(body.error?.code, "NOT_FOUND");
   });
 });
+
+test("GET /health/ready reports missing Supabase configuration without exposing details", async () => {
+  const unconfigured: AppConfig = {
+    port: 4000,
+    supabaseUrl: null,
+    supabasePublishableKey: null,
+    allowedOrigin: "http://localhost:3000",
+  };
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/health/ready`);
+    const body = await response.json() as { status?: string; dependencies?: { supabase?: string } };
+    assert.equal(response.status, 503);
+    assert.equal(body.status, "not_ready");
+    assert.equal(body.dependencies?.supabase, "unavailable");
+  }, unconfigured);
+});
