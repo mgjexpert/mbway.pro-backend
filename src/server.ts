@@ -125,6 +125,13 @@ export async function handleRequest(
 
 
   try {
+    if (request.method === "GET" && url.pathname === "/api/plans") {
+      if (!hasSupabaseConfig(config)) throw new SupabaseError("Pricing service is not configured.", 503);
+      const plans = await getPublicCatalog(config);
+      sendJson(response, 200, { data: { plans } });
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/api/auth/signup") {
       if (!hasSupabaseConfig(config)) throw new SupabaseError("Authentication service is not configured.", 503);
       const body = await readBody(request);
