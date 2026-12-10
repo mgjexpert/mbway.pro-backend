@@ -212,3 +212,43 @@ Tool access must be allowlisted, tenant-scoped, logged and rate-limited. Human a
 Start with Vercel API + Supabase PostgreSQL. Use Vercel Cron or a durable queue for scheduled work only where execution limits and retry semantics are sufficient. Add an AWS EC2 worker for long-running/reliable background processing when needed. Keep one codebase and separate API/worker entrypoints so deployment topology can evolve without changing business logic.
 
 Required environment variables are documented by name only in .env.example. Never commit actual values.
+
+
+## 12. Reservation payment methods and manual settlement confirmation
+
+PIX through MisticPay is the initial automated reservation method and is BRL-only. EUR remains the catalogue currency; a fresh server-side FX quote is required and the merchant confirms the final BRL amount before charge creation.
+
+Crypto and IBAN are request-only methods initiated through WebChat. The team provides payment instructions, the merchant uploads a proof, and a manual review case is created. A proof is evidence for review, not proof that funds have arrived. Only an authorised human operator may confirm actual receipt, record received amount/currency/reference and mark the reservation paid. The onboarding estimate is approximately 30 minutes after the team confirms receipt of funds; it is not a guaranteed SLA. PIX confirmation may be immediate when MisticPay confirms the transaction, but production merchant activation remains subject to outstanding compliance and operational checks.
+
+## 13. Promotional pricing
+
+Initial launch campaign:
+- D0 Unlimited: base €500, promotion €400 (20% discount).
+- D0 Limited: base €200, promotion €180 (10% discount).
+- D3 Unlimited: €60, unchanged.
+
+Campaigns are data-driven and configurable. Store base price, promotional price, discount, campaign reference and final reservation price snapshot. Historical reservations must never change when campaign prices are edited or expired. Reservation discounts do not modify tier limits, settlement terms or the separately configured 12% commercial transaction fee.
+
+## 14. OpenBot operations and customer channels
+
+A dedicated OpenBot team supports MBWAY.PRO operations through a shared conversation/task layer:
+- Operations Orchestrator
+- Onboarding & Customer Success
+- Payments Operations
+- Customer Support
+- Digital Business Consultant
+- Social Media & Content
+- Human Operations Lead for approvals
+
+WebChat, Telegram and WhatsApp are channel adapters into one customer operations layer. Identity linking must be verified; Telegram usernames or WhatsApp phone possession alone must not grant access to sensitive merchant data. Use official WhatsApp Business APIs or an approved BSP, with opt-in, template and messaging-window compliance.
+
+Agents may explain, collect, classify, prepare, draft and escalate. Human approval remains mandatory for manual funds confirmation, compliance, activation, production keys, routing changes, refunds, ledger changes, custom commercial commitments and external publication. Agents use scoped backend tools; they do not access the database or provider secrets directly.
+
+## 15. Digital Business Services
+
+A configurable service catalogue may include Campaign Analysis, Lead Research, Creative Prompt Packs, Sales Page/Landing Page development and Growth Consultation. Each order needs an approved scope, price model, fulfilment owner, deliverables, due date and acceptance workflow.
+
+Social Media Management panel services and temporary numbers are future offerings and remain disabled until supplier due diligence, legal/privacy/platform-policy and anti-abuse reviews are complete. Temporary numbers must not be offered for bypassing identity verification or platform safeguards.
+
+Implementation detail and role permissions: `docs/OPENBOT-OPERATING-TEAM-AND-SERVICES.md`.
+Delivery order and release gates: `docs/DELIVERY-ROADMAP.md`.
