@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hasSupabaseConfig, loadConfig, type AppConfig } from "./config.js";
-import { getMerchantForUser, getPublicCatalog, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
+import { callRpc, getMerchantForUser, getPublicCatalog, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -60,6 +60,8 @@ function applyCors(request: IncomingMessage, response: ServerResponse, config: A
 
 function safeAuthError(error: unknown): { status: number; code: string; message: string } {
   if (error instanceof SupabaseError) {
+    if (error.message.includes("ADMIN_REQUIRED")) return { status: 403, code: "FORBIDDEN", message: "Não tens permissões para esta operação." };
+    if (error.message.includes("EMAIL_NOT_VERIFIED")) return { status: 403, code: "EMAIL_NOT_VERIFIED", message: "Confirma o teu email antes de criar uma reserva." };
     if (error.status === 400 || error.status === 422) {
       return { status: 400, code: "INVALID_REQUEST", message: error.message };
     }
@@ -193,6 +195,50 @@ export async function handleRequest(
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/api/reservations") {
+      const token = bearerToken(request);
+      if (!token) throw new SupabaseError("Authentication required.", 401);
+      const user = await getUser(config, token);
+      if (!user.email_confirmed_at) throw new SupabaseError("EMAIL_NOT_VERIFIED", 403);
+      const body = await readBody(request);
+      const tierCode = stringField(body, "tier_code", 40);
+      const quantity = Number(body.quantity ?? 1);
+      if (!/^[A-Z0-9_]{3,40}$/.test(tierCode) || !Number.isInteger(quantity) || quantity < 1 || quantity > 20) throw new SupabaseError("Indique um plano e uma quantidade válidos.", 400);
+      const data = await callRpc(config, token, "create_merchant_reservation", { p_tier_code: tierCode, p_quantity: quantity });
+      sendJson(response, 201, { data }); return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/admin/reservations") {
+      const token = bearerToken(request);
+      if (!token) throw new SupabaseError("Authentication required.", 401);
+      await getUser(config, token);
+      const data = await callRpc(config, token, "admin_list_reservations", { p_status: url.searchParams.get("status") || null });
+      sendJson(response, 200, { data }); return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/admin/reservations/paid") {
+      const token = bearerToken(request);
+      if (!token) throw new SupabaseError("Authentication required.", 401);
+      await getUser(config, token);
+      const body = await readBody(request);
+      const reservationId = stringField(body, "reservation_id", 50);
+      const amount = Number(body.received_amount);
+      const currency = stringField(body, "received_currency", 3).toUpperCase();
+      const method = stringField(body, "method", 10).toUpperCase();
+      const reason = stringField(body, "reason", 1000);
+      if (!/^[0-9a-f-]{36}$/i.test(reservationId) || !Number.isFinite(amount) || amount <= 0 || reason.length < 8) throw new SupabaseError("Dados de confirmação incompletos.", 400);
+      const data = await callRpc(config, token, "admin_mark_reservation_paid", { p_reservation_id: reservationId, p_received_amount: amount, p_received_currency: currency, p_method: method, p_reason: reason });
+      sendJson(response, 200, { data }); return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/admin/merchants/activate") {
+      const token = bearerToken(request);
+      if (!token) throw new SupabaseError("Authentication required.", 401);
+      await getUser(config, token);
+      const body = await readBody(request);
+      const merchantId = stringField(body, "merchant_id", 50);
+      const reason = stringField(body, "reason", 1000);
+      if (!/^[0-9a-f-]{36}$/i.test(merchantId) || reason.length < 8) throw new SupabaseError("Indica o comerciante e a justificação da ativação.", 400);
+      const data = await callRpc(config, token, "admin_activate_merchant", { p_merchant_id: merchantId, p_reason: reason });
+      sendJson(response, 200, { data }); return;
+    }
     if (request.method === "GET" && url.pathname === "/api/me") {
       if (!hasSupabaseConfig(config)) throw new SupabaseError("Authentication service is not configured.", 503);
       const token = bearerToken(request);
