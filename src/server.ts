@@ -101,6 +101,27 @@ export async function handleRequest(
     return;
   }
 
+  if (request.method === "GET" && url.pathname === "/health/ready") {
+    try {
+      if (!hasSupabaseConfig(config)) throw new SupabaseError("Supabase is not configured.", 503);
+      const plans = await getPublicCatalog(config);
+      sendJson(response, 200, {
+        status: "ready",
+        service: "mbway-pro-api",
+        dependencies: { supabase: "connected" },
+        public_catalog_items: plans.length,
+      });
+    } catch {
+      sendJson(response, 503, {
+        status: "not_ready",
+        service: "mbway-pro-api",
+        dependencies: { supabase: "unavailable" },
+      });
+    }
+    return;
+  }
+
+
   try {
     if (request.method === "POST" && url.pathname === "/api/auth/signup") {
       if (!hasSupabaseConfig(config)) throw new SupabaseError("Authentication service is not configured.", 503);
