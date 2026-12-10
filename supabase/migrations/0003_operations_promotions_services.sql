@@ -181,3 +181,21 @@ alter table public.customer_messages enable row level security;
 alter table public.operations_tasks enable row level security;
 alter table public.digital_services enable row level security;
 alter table public.digital_service_orders enable row level security;
+
+
+-- Initial launch promotion. Campaign dates are open-ended until an admin schedules an end date.
+insert into public.pricing_campaigns (code,name,status,starts_at)
+values ('LAUNCH-PROMO-001','MBWAY.PRO Launch Promotion','ACTIVE',now())
+on conflict (code) do nothing;
+
+insert into public.pricing_campaign_items
+  (campaign_id,tier_code,base_price_eur,promotional_price_eur,discount_percent)
+select c.id, v.tier_code, v.base_price, v.promo_price, v.discount_percent
+from public.pricing_campaigns c
+cross join (values
+  ('D0_UNLIMITED',500.00,400.00,20.0000),
+  ('D0_LIMITED',200.00,180.00,10.0000),
+  ('D3_UNLIMITED',60.00,60.00,0.0000)
+) as v(tier_code,base_price,promo_price,discount_percent)
+where c.code='LAUNCH-PROMO-001'
+on conflict (campaign_id,tier_code) do nothing;
