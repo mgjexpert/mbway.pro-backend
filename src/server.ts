@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hasSupabaseConfig, loadConfig, type AppConfig } from "./config.js";
-import { getMerchantForUser, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
+import { getMerchantForUser, getPublicCatalog, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
