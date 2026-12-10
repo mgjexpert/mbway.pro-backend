@@ -69,3 +69,32 @@ export async function getPublicCatalog(config: AppConfig): Promise<Record<string
   if (!Array.isArray(data)) throw new SupabaseError("Pricing catalog response is invalid.", 502);
   return data as Record<string, unknown>[];
 }
+
+export async function callRpc(
+  config: AppConfig,
+  accessToken: string,
+  functionName: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  if (!config.supabaseUrl || !config.supabasePublishableKey) {
+    throw new SupabaseError("Database service is not configured.", 503);
+  }
+  if (!/^[a-z_]+$/.test(functionName)) throw new SupabaseError("Invalid database operation.", 400);
+  const response = await fetch(`${config.supabaseUrl}/rest/v1/rpc/${functionName}`, {
+    method: "POST",
+    headers: {
+      apikey: config.supabasePublishableKey,
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json",
+      accept: "application/json",
+    },
+    body: JSON.stringify(args),
+    cache: "no-store",
+  });
+  const data = await readJson(response);
+  if (!response.ok) {
+    const message = typeof data.message === "string" ? data.message : "Database operation failed.";
+    throw new SupabaseError(message, response.status, typeof data.code === "string" ? data.code : undefined);
+  }
+  return data;
+}
