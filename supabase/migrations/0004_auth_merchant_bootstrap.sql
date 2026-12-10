@@ -30,7 +30,7 @@ begin
     is_demo
   )
   values (
-    coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), split_part(coalesce(new.email, ''), '@', 1), 'Merchant'),
+    coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), nullif(split_part(coalesce(new.email, ''), '@', 1), ''), 'Merchant'),
     nullif(trim(new.raw_user_meta_data->>'company_name'), ''),
     coalesce(new.email, ''),
     nullif(trim(new.raw_user_meta_data->>'phone'), ''),
