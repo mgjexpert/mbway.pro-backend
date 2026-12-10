@@ -134,7 +134,7 @@ export async function handleRequest(
           whatsapp,
           telegram,
           phone,
-          operating_countries: JSON.stringify(countries),
+          operating_countries: countries,
         },
       });
       sendJson(response, 201, {
