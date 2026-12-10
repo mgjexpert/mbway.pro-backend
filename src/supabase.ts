@@ -52,3 +52,20 @@ export async function getMerchantForUser(config: AppConfig, accessToken: string,
   if (!Array.isArray(merchants) || merchants.length === 0) return null;
   return { ...(merchants[0] as Record<string, unknown>), member_role: membership.role ?? "VIEWER" };
 }
+
+export async function getPublicCatalog(config: AppConfig): Promise<Record<string, unknown>[]> {
+  if (!config.supabaseUrl || !config.supabasePublishableKey) {
+    throw new SupabaseError("Pricing service is not configured.", 503);
+  }
+  const url = new URL("/rest/v1/public_catalog", config.supabaseUrl);
+  url.searchParams.set("select", "code,name,description,original_price_eur,current_price_eur,discount_percent,campaign_identifier,campaign_name,starts_at,ends_at");
+  url.searchParams.set("order", "code.asc");
+  const response = await fetch(url, {
+    headers: { apikey: config.supabasePublishableKey, accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!response.ok) throw new SupabaseError("Could not load public pricing catalog.", response.status);
+  const data: unknown = await response.json();
+  if (!Array.isArray(data)) throw new SupabaseError("Pricing catalog response is invalid.", 502);
+  return data as Record<string, unknown>[];
+}
