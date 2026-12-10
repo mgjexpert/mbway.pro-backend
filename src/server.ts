@@ -207,6 +207,16 @@ export async function handleRequest(
       const data = await callRpc(config, token, "create_merchant_reservation", { p_tier_code: tierCode, p_quantity: quantity });
       sendJson(response, 201, { data }); return;
     }
+    if (request.method === "POST" && url.pathname === "/api/reservations/bank-details") {
+      const token = bearerToken(request);
+      if (!token) throw new SupabaseError("Authentication required.", 401);
+      await getUser(config, token);
+      const body = await readBody(request);
+      const reservationId = stringField(body, "reservation_id", 50);
+      if (!/^[0-9a-f-]{36}$/i.test(reservationId)) throw new SupabaseError("Indica uma reserva válida.", 400);
+      const data = await callRpc(config, token, "get_reservation_bank_details", { p_reservation_id: reservationId });
+      sendJson(response, 200, { data }); return;
+    }
     if (request.method === "GET" && url.pathname === "/api/admin/reservations") {
       const token = bearerToken(request);
       if (!token) throw new SupabaseError("Authentication required.", 401);
