@@ -12,9 +12,9 @@ const config: AppConfig = {
   allowedOrigin: "http://localhost:3000",
 };
 
-async function withServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
+async function withServer(run: (baseUrl: string) => Promise<void>, serverConfig: AppConfig = config): Promise<void> {
   const server = createServer((request, response) => {
-    void handleRequest(request, response, config);
+    void handleRequest(request, response, serverConfig);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
