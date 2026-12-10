@@ -23,7 +23,7 @@ async function authRequest(config: AppConfig, path: string, options: RequestInit
   }
   return data;
 }
-export async function signUp(config: AppConfig, input: { email: string; password: string; metadata: Record<string, string> }): Promise<{ user: AuthUser | null; session: AuthSession | null }> {
+export async function signUp(config: AppConfig, input: { email: string; password: string; metadata: Record<string, unknown> }): Promise<{ user: AuthUser | null; session: AuthSession | null }> {
   const data = await authRequest(config, "signup", { method: "POST", body: JSON.stringify({ email: input.email, password: input.password, data: input.metadata }) });
   return { user: (data.user as AuthUser | undefined) ?? null, session: (data as unknown as { access_token?: string }).access_token ? data as unknown as AuthSession : null };
 }
