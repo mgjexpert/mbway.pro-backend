@@ -1,0 +1,44 @@
+name: Phase 1 SQL integration
+on:
+  pull_request:
+    paths:
+      - "supabase/phase1/**"
+      - "supabase/migrations/**"
+      - ".github/workflows/phase1-sql.yml"
+  push:
+    branches: ["feat/phase1-license-engine"]
+    paths:
+      - "supabase/phase1/**"
+      - "supabase/migrations/**"
+      - ".github/workflows/phase1-sql.yml"
+permissions:
+  contents: read
+jobs:
+  disposable-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: mbway_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mbway_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test SQL using only synthetic data
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: mbway_fixture
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/phase1/license-engine.test.sql
