@@ -199,7 +199,7 @@ async function paymentMerchantContext(req:IncomingMessage,config:AppConfig):Prom
   const rows=await db(config,`merchant_api_keys?select=id,merchant_id&key_hash=eq.${digest}&status=eq.ACTIVE&limit=1`);
   const record=rows?.[0]; if(!record) throw new SupabaseError("Invalid merchant API key.",401);
   await db(config,`merchant_api_keys?id=eq.${record.id}`,{method:"PATCH",body:JSON.stringify({last_used_at:new Date().toISOString()})});
-  const merchants=await db(config,`merchants?select=id,status,is_demo,tier_code,processing_enabled& id=eq.${record.merchant_id}&limit=1`.replace("& id=","&id="));
+  const merchants=await db(config,`merchants?select=id,status,is_demo,tier_code,processing_enabled&id=eq.${record.merchant_id}&limit=1`);
   if(!merchants?.[0]) throw new SupabaseError("Merchant account not found.",404);
   return {merchant:merchants[0] as Json};
 }
@@ -209,6 +209,8 @@ async function merchantApiKeys(req:IncomingMessage,res:ServerResponse,config:App
     const rows=await db(config,`merchant_api_keys?select=id,label,key_prefix,status,last_used_at,created_at,revoked_at&merchant_id=eq.${merchant.id}&order=created_at.desc`);
     return json(res,200,{data:rows});
   }
+  if(req.method==="POST"&&(merchant.status!=="ACTIVE"||merchant.processing_enabled!==true)) throw new SupabaseError("A licença ativa é necessária para emitir chaves de API.",403);
+  if(req.method==="GET") { /* metadata only; secret hashes are never returned */ }
   const input=await body(req); const label=String(input.label||"Production API key").trim().slice(0,80)||"Production API key";
   const key=`mbp_live_${randomBytes(32).toString("base64url")}`;
   const rows=await db(config,"merchant_api_keys",{method:"POST",headers:{"prefer":"return=representation"},body:JSON.stringify({
