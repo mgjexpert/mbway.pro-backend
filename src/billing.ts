@@ -371,8 +371,8 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
     if(req.method==="GET"&&path.startsWith("/api/billing/orders/")&&(path.split("/").pop()||"").length===36){await orderDetail(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/licenses/me"){await myOrders(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
-    if(req.method==="POST"&&path==="/api/providers/stripe/connect"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração de providers é gerida pela XPAY.");return true;}
-    if(req.method==="GET"&&path==="/api/providers"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração de providers é gerida pela XPAY.");return true;}
+    if(req.method==="POST"&&path==="/api/providers/stripe/connect"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração direta de meios de pagamento não está disponível nesta fase.");return true;}
+    if(req.method==="GET"&&path==="/api/providers"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração direta de meios de pagamento não está disponível nesta fase.");return true;}
     if(req.method==="POST"&&path==="/api/merchant/api-keys"){fail(res,503,"LICENSE_KEY_PROVISIONING_PENDING","A emissão de chaves por licença ainda não está disponível.");return true;}
     if(req.method==="GET"&&path==="/api/merchant/api-keys"){await merchantApiKeys(req,res,config);return true;}
     if(req.method==="DELETE"&&path.startsWith("/api/merchant/api-keys/")){await revokeMerchantApiKey(req,res,config,url);return true;}
