@@ -297,7 +297,7 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
   try {
     if(req.method==="POST"&&path==="/api/billing/checkout"){await createCheckout(req,res,config);return true;}
     if(req.method==="GET"&&path==="/api/billing/orders"){await myOrders(req,res,config,url);return true;}
-    if(req.method==="GET"&&/^\\/api\\/billing\\/orders\\/[0-9a-f-]{36}$/i.test(path)){await orderDetail(req,res,config,url);return true;}
+    if(req.method==="GET"&&path.startsWith("/api/billing/orders/")&&(path.split("/").pop()||"").length===36){await orderDetail(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/licenses/me"){await myOrders(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/providers/stripe/connect"){await connectStripe(req,res,config);return true;}
