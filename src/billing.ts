@@ -187,6 +187,45 @@ async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConf
 }
 
 
+
+async function paymentMerchantContext(req:IncomingMessage,config:AppConfig):Promise<{merchant:Json}> {
+  const key=String(req.headers["x-mbway-api-key"]||"").trim();
+  if(!key) {
+    const context=await merchantContext(req,config);
+    return {merchant:context.merchant as Json};
+  }
+  if(!key.startsWith("mbp_live_")) throw new SupabaseError("Invalid merchant API key.",401);
+  const digest=sha(key);
+  const rows=await db(config,`merchant_api_keys?select=id,merchant_id&key_hash=eq.${digest}&status=eq.ACTIVE&limit=1`);
+  const record=rows?.[0]; if(!record) throw new SupabaseError("Invalid merchant API key.",401);
+  await db(config,`merchant_api_keys?id=eq.${record.id}`,{method:"PATCH",body:JSON.stringify({last_used_at:new Date().toISOString()})});
+  const merchants=await db(config,`merchants?select=id,status,is_demo,tier_code,processing_enabled& id=eq.${record.merchant_id}&limit=1`.replace("& id=","&id="));
+  if(!merchants?.[0]) throw new SupabaseError("Merchant account not found.",404);
+  return {merchant:merchants[0] as Json};
+}
+async function merchantApiKeys(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
+  const {user,merchant}=await merchantContext(req,config);
+  if(req.method==="GET") {
+    const rows=await db(config,`merchant_api_keys?select=id,label,key_prefix,status,last_used_at,created_at,revoked_at&merchant_id=eq.${merchant.id}&order=created_at.desc`);
+    return json(res,200,{data:rows});
+  }
+  const input=await body(req); const label=String(input.label||"Production API key").trim().slice(0,80)||"Production API key";
+  const key=`mbp_live_${randomBytes(32).toString("base64url")}`;
+  const rows=await db(config,"merchant_api_keys",{method:"POST",headers:{"prefer":"return=representation"},body:JSON.stringify({
+    merchant_id:merchant.id,label,key_prefix:key.slice(0,20),key_hash:sha(key),created_by:user.id,status:"ACTIVE"
+  })});
+  const record=Array.isArray(rows)?rows[0]:rows;
+  json(res,201,{data:{id:record.id,label,key,key_prefix:record.key_prefix,status:record.status,created_at:record.created_at},
+    warning:"Esta chave é apresentada apenas uma vez. Guarda-a num gestor de segredos."});
+}
+async function revokeMerchantApiKey(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
+  const {merchant}=await merchantContext(req,config); const id=url.pathname.split("/").pop()||"";
+  if(!/^[0-9a-f-]{36}$/i.test(id)) return fail(res,400,"INVALID_KEY_ID","Identificador de chave inválido.");
+  const rows=await db(config,`merchant_api_keys?id=eq.${id}&merchant_id=eq.${merchant.id}&status=eq.ACTIVE`,{method:"PATCH",headers:{"prefer":"return=representation"},body:JSON.stringify({status:"REVOKED",revoked_at:new Date().toISOString()})});
+  if(!rows?.length) return fail(res,404,"API_KEY_NOT_FOUND","Chave não encontrada ou já revogada.");
+  json(res,200,{data:{id,status:"REVOKED"}});
+}
+
 async function listMerchantPayments(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
   const {merchant}=await merchantContext(req,config);
   const rows=await db(config,`payments?select=id,merchant_reference,amount,currency,status,succeeded_at,created_at,metadata&merchant_id=eq.${merchant.id}&order=created_at.desc&limit=100`);
@@ -243,7 +282,7 @@ async function providersList(req:IncomingMessage,res:ServerResponse,config:AppCo
   json(res,200,{data:rows});
 }
 async function createMerchantPayment(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
-  const {user,merchant}=await merchantContext(req,config); const input=await body(req);
+  const {merchant}=await paymentMerchantContext(req,config); const input=await body(req);
   if(merchant.status!=="ACTIVE"||merchant.processing_enabled!==true) return fail(res,403,"PROCESSING_NOT_ENABLED","A conta ainda não está autorizada a processar pagamentos.");
   const amount=Number(input.amount); const currency=String(input.currency||"BRL").toUpperCase();
   const idempotency=String(input.idempotency_key||"").trim(); const reference=String(input.merchant_reference||"").slice(0,120);
@@ -325,6 +364,8 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/providers/stripe/connect"){await connectStripe(req,res,config);return true;}
     if(req.method==="GET"&&path==="/api/providers"){await providersList(req,res,config);return true;}
+    if((req.method==="GET"||req.method==="POST")&&path==="/api/merchant/api-keys"){await merchantApiKeys(req,res,config);return true;}
+    if(req.method==="DELETE"&&path.startsWith("/api/merchant/api-keys/")){await revokeMerchantApiKey(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/payments"){await listMerchantPayments(req,res,config);return true;}
     if(req.method==="POST"&&path==="/api/payments"){await createMerchantPayment(req,res,config);return true;}
     if(req.method==="GET"&&path==="/api/admin/billing"){await adminBilling(req,res,config);return true;}
