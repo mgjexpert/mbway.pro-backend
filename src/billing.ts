@@ -98,8 +98,8 @@ async function createCheckout(req:IncomingMessage,res:ServerResponse,config:AppC
   const input=await body(req);
   const tierCode=String(input.tier_code||"").trim().toUpperCase();
   const payerName=String(input.payer_name||merchant.display_name||"").trim().slice(0,120);
-  const payerDocument=String(input.payer_document||"").replace(/\\D/g,"");
-  if(!/^[A-Z0-9_]{3,40}$/.test(tierCode)||payerName.length<2||!/^\\d{11}$/.test(payerDocument))
+  const payerDocument=String(input.payer_document||"").replace(/\D/g,"");
+  if(!/^[A-Z0-9_]{3,40}$/.test(tierCode)||payerName.length<2||!/^\d{11}$/.test(payerDocument))
     return fail(res,400,"INVALID_CHECKOUT","Plano, nome do pagador e CPF válido são obrigatórios.");
   const catalog=await db(config,`public_catalog?select=code,name,original_price_eur,current_price_eur,discount_percent&code=eq.${encodeURIComponent(tierCode)}`);
   if(!Array.isArray(catalog)||!catalog[0]) return fail(res,404,"PLAN_NOT_FOUND","Plano indisponível.");
