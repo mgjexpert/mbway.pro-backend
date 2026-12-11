@@ -53,7 +53,7 @@ function applyCors(request: IncomingMessage, response: ServerResponse, config: A
     response.setHeader("access-control-allow-origin", origin);
     response.setHeader("vary", "Origin");
     response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-    response.setHeader("access-control-allow-headers", "authorization, content-type");
+    response.setHeader("access-control-allow-headers", "authorization, content-type, x-mbway-api-key, idempotency-key");
     response.setHeader("access-control-max-age", "600");
   }
   return Boolean(origin && origin === config.allowedOrigin);
