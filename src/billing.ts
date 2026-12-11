@@ -171,6 +171,20 @@ async function misticWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
   }
   json(res,200,{received:true});
 }
+
+async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
+  const {user}=await merchantContext(req,config);
+  const orderId=url.pathname.split("/").pop()||"";
+  if(!/^[0-9a-f-]{36}$/i.test(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador de encomenda inválido.");
+  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&limit=1`);
+  const order=orders?.[0]; if(!order) return fail(res,404,"ORDER_NOT_FOUND","Encomenda não encontrada.");
+  const [items,payments]=await Promise.all([
+    db(config,`platform_order_items?select=id,tier_code,tier_name,quantity,unit_price_eur,discount_eur,final_price_eur&order_id=eq.${orderId}`),
+    db(config,`platform_payments?select=id,status,provider,amount,currency,pix_copy_paste,pix_qr_code_base64,pix_qr_code_url,confirmed_at,created_at&order_id=eq.${orderId}&order=created_at.desc&limit=1`)
+  ]);
+  json(res,200,{data:{...order,items,payment:payments?.[0]||null}});
+}
+
 async function myOrders(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
   const {user}=await merchantContext(req,config);
   if(url.pathname==="/api/licenses/me") {
@@ -283,6 +297,7 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
   try {
     if(req.method==="POST"&&path==="/api/billing/checkout"){await createCheckout(req,res,config);return true;}
     if(req.method==="GET"&&path==="/api/billing/orders"){await myOrders(req,res,config,url);return true;}
+    if(req.method==="GET"&&/^\\/api\\/billing\\/orders\\/[0-9a-f-]{36}$/i.test(path)){await orderDetail(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/licenses/me"){await myOrders(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/providers/stripe/connect"){await connectStripe(req,res,config);return true;}
