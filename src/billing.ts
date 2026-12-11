@@ -163,8 +163,9 @@ async function misticWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
   if(!txId) return fail(res,400,"INVALID_WEBHOOK","transactionId ausente.");
   const rows=await db(config,`platform_payments?select=*&or=(provider_transaction_id.eq.${encodeURIComponent(txId)},client_transaction_id.eq.${encodeURIComponent(txId)})&limit=1`);
   const payment=rows?.[0];
-  if(!payment||!payment.webhook_token_hash||sha(token)!==payment.webhook_token_hash)
+  if(!payment||!payment.webhook_token_hash||!timingSafeEqual(Buffer.from(sha(token)),Buffer.from(String(payment.webhook_token_hash))))
     return fail(res,401,"WEBHOOK_UNAUTHORIZED","Webhook não reconhecido.");
+  await db(config,"webhook_inbox",{method:"POST",headers:{"prefer":"resolution=ignore-duplicates"},body:JSON.stringify({source_adapter:"MISTIC_PAY",external_event_id:`${txId}:${String(payload.status||"UNKNOWN")}`,event_type:"TRANSACTION_STATUS",payload,signature_verified:false,processing_status:"RECEIVED"})}).catch(()=>{});
   if(payload.status==="COMPLETO") await verifyMisticPayment(payment,config);
   else if(["FALHA","CANCELADO"].includes(String(payload.status))) {
     await db(config,`platform_payments?id=eq.${payment.id}&status=eq.PENDING`,{method:"PATCH",body:JSON.stringify({status:"FAILED",provider_payload:payload})});
@@ -304,6 +305,7 @@ async function stripeWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
   if(!cipher) return fail(res,503,"WEBHOOK_SECRET_NOT_CONFIGURED","Stripe webhook secret not configured.");
   const secret=decrypt(config,cipher);
   if(!verifyStripeSignature(raw,header,secret)) return fail(res,401,"INVALID_STRIPE_SIGNATURE","Stripe signature invalid.");
+  await db(config,"webhook_inbox",{method:"POST",headers:{"prefer":"resolution=ignore-duplicates"},body:JSON.stringify({source_adapter:"STRIPE",external_event_id:String(event.id||piId),event_type:String(event.type||"UNKNOWN"),payload:event,signature_verified:true,processing_status:"RECEIVED"})}).catch(()=>{});
   const succeeded=event.type==="payment_intent.succeeded";
   const failed=["payment_intent.payment_failed","payment_intent.canceled"].includes(String(event.type));
   if(succeeded||failed) {
