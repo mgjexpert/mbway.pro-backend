@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hasSupabaseConfig, loadConfig, type AppConfig } from "./config.js";
 import { callRpc, getMerchantForUser, getPublicCatalog, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
+import { handleBillingRequest } from "./billing.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -98,6 +99,7 @@ export async function handleRequest(
   }
 
   const url = new URL(request.url ?? "/", "http://localhost");
+  if (await handleBillingRequest(request, response, config, url)) return;
   if (request.method === "GET" && url.pathname === "/health/live") {
     sendJson(response, 200, { status: "ok", service: "mbway-pro-api", timestamp: new Date().toISOString() });
     return;
