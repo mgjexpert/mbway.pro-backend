@@ -233,7 +233,7 @@ async function createMerchantPayment(req:IncomingMessage,res:ServerResponse,conf
   })});
   const attempt=Array.isArray(attemptRows)?attemptRows[0]:attemptRows;
   const form=new URLSearchParams(); form.set("amount",String(minorUnits(amount,currency)));form.set("currency",currency.toLowerCase());
-  form.set("automatic_payment_methods[enabled]","true");form.set("metadata[mbway_payment_id]",payment.id);form.set("metadata[merchant_id]",merchant.id);
+  form.set("automatic_payment_methods[enabled]","true");form.set("metadata[mbway_payment_id]",String(payment.id));form.set("metadata[merchant_id]",String(merchant.id));
   if(input.customer?.email) form.set("receipt_email",String(input.customer.email));
   const stripe=await fetch("https://api.stripe.com/v1/payment_intents",{method:"POST",headers:{authorization:`Bearer ${secret}`,"content-type":"application/x-www-form-urlencoded","idempotency-key":idempotency},body:form.toString(),cache:"no-store"});
   const result=await stripe.json() as Json;
