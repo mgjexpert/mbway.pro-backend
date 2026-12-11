@@ -43,6 +43,12 @@ async function rpc(config: AppConfig, name: string, args: Json): Promise<any> {
 function authToken(req: IncomingMessage): string | null {
   const h=req.headers.authorization; return h?.startsWith("Bearer ") ? h.slice(7).trim() : null;
 }
+
+async function requireMerchantOwner(userId:string,merchant:Json,config:AppConfig):Promise<void> {
+  const memberships=await db(config,`merchant_members?select=role&merchant_id=eq.${merchant.id}&user_id=eq.${userId}&limit=1`);
+  if(memberships?.[0]?.role!=="OWNER") throw new SupabaseError("MERCHANT_OWNER_REQUIRED",403);
+}
+
 function sha(value:string):string { return createHash("sha256").update(value).digest("hex"); }
 function encryptionKey(config: AppConfig):Buffer {
   const raw=config.credentialsEncryptionKey;
@@ -205,6 +211,7 @@ async function paymentMerchantContext(req:IncomingMessage,config:AppConfig):Prom
 }
 async function merchantApiKeys(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
   const {user,merchant}=await merchantContext(req,config);
+  if(req.method==="POST"||req.method==="DELETE") await requireMerchantOwner(user.id,merchant as Json,config);
   if(req.method==="GET") {
     const rows=await db(config,`merchant_api_keys?select=id,label,key_prefix,status,last_used_at,created_at,revoked_at&merchant_id=eq.${merchant.id}&order=created_at.desc`);
     return json(res,200,{data:rows});
@@ -221,7 +228,7 @@ async function merchantApiKeys(req:IncomingMessage,res:ServerResponse,config:App
     warning:"Esta chave é apresentada apenas uma vez. Guarda-a num gestor de segredos."});
 }
 async function revokeMerchantApiKey(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {merchant}=await merchantContext(req,config); const id=url.pathname.split("/").pop()||"";
+  const {user,merchant}=await merchantContext(req,config); await requireMerchantOwner(user.id,merchant as Json,config); const id=url.pathname.split("/").pop()||"";
   if(!/^[0-9a-f-]{36}$/i.test(id)) return fail(res,400,"INVALID_KEY_ID","Identificador de chave inválido.");
   const rows=await db(config,`merchant_api_keys?id=eq.${id}&merchant_id=eq.${merchant.id}&status=eq.ACTIVE`,{method:"PATCH",headers:{"prefer":"return=representation"},body:JSON.stringify({status:"REVOKED",revoked_at:new Date().toISOString()})});
   if(!rows?.length) return fail(res,404,"API_KEY_NOT_FOUND","Chave não encontrada ou já revogada.");
@@ -258,7 +265,7 @@ async function myOrders(req:IncomingMessage,res:ServerResponse,config:AppConfig,
   json(res,200,{data:rows});
 }
 async function connectStripe(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
-  const {user,merchant}=await merchantContext(req,config); const input=await body(req);
+  const {user,merchant}=await merchantContext(req,config); await requireMerchantOwner(user.id,merchant as Json,config); const input=await body(req);
   const secret=String(input.secret_key||"").trim(); const publishable=String(input.publishable_key||"").trim();
   const webhookSecret=String(input.webhook_secret||"").trim();
   if(!/^sk_(test|live)_[A-Za-z0-9]+$/.test(secret)) return fail(res,400,"INVALID_STRIPE_KEY","Indica uma Stripe Secret Key válida.");
