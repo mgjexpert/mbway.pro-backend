@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hasSupabaseConfig, loadConfig, type AppConfig } from "./config.js";
 import { callRpc, getMerchantForUser, getPublicCatalog, getUser, signIn, signUp, SupabaseError } from "./supabase.js";
+import { handleBillingRequest } from "./billing.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -52,7 +53,7 @@ function applyCors(request: IncomingMessage, response: ServerResponse, config: A
     response.setHeader("access-control-allow-origin", origin);
     response.setHeader("vary", "Origin");
     response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-    response.setHeader("access-control-allow-headers", "authorization, content-type");
+    response.setHeader("access-control-allow-headers", "authorization, content-type, x-mbway-api-key, idempotency-key");
     response.setHeader("access-control-max-age", "600");
   }
   return Boolean(origin && origin === config.allowedOrigin);
@@ -98,6 +99,7 @@ export async function handleRequest(
   }
 
   const url = new URL(request.url ?? "/", "http://localhost");
+  if (await handleBillingRequest(request, response, config, url)) return;
   if (request.method === "GET" && url.pathname === "/health/live") {
     sendJson(response, 200, { status: "ok", service: "mbway-pro-api", timestamp: new Date().toISOString() });
     return;
