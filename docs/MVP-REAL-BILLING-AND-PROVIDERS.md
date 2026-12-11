@@ -100,6 +100,24 @@ Bearer-authenticated. Requires the merchant to have an active perpetual license 
 
 The MVP router uses the merchant's single connected Stripe account (SINGLE strategy). It records the payment, routing decision and provider attempt. Stripe webhooks update the payment state. Additional providers and weighted/threshold routing remain subsequent increments.
 
+## Merchant API keys
+
+### `GET /api/merchant/api-keys`
+Lists the authenticated merchant's API key metadata only.
+
+### `POST /api/merchant/api-keys`
+Issues a key after the merchant has an active perpetual license. Body:
+
+```json
+{ "label": "Production checkout" }
+```
+
+The plaintext key (`mbp_live_...`) is returned once. The database stores only SHA-256 hash, prefix, status and usage metadata. Send it on merchant payment requests using `x-mbway-api-key`. Keys are merchant-scoped and can be revoked with `DELETE /api/merchant/api-keys/{id}`.
+
+### Merchant payment API
+
+`POST /api/payments` accepts either a verified dashboard Bearer session or an issued `x-mbway-api-key`. The request must include an `idempotency_key` in the JSON body. The API verifies merchant activation and provider connection before routing.
+
 ## Important MVP constraints
 
 - License purchase PIX (MisticPay) and merchant payment processing (Stripe) are separate flows and ledgers.
