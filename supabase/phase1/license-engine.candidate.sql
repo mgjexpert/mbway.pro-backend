@@ -16,6 +16,8 @@ alter table public.licenses
   add constraint licenses_id_merchant_key unique(id,merchant_id);
 create index licenses_order_id_idx on public.licenses(order_id);
 
+alter table public.platform_payments add column last_reconcile_at timestamptz;
+
 alter table public.merchant_api_keys
   add column license_id uuid,
   add constraint merchant_api_keys_license_merchant_fkey foreign key(license_id,merchant_id) references public.licenses(id,merchant_id) on delete restrict;
@@ -60,6 +62,9 @@ begin
     where merchant_id=p_merchant_id and user_id=p_buyer_user_id and role='OWNER') then
     raise exception 'MERCHANT_OWNER_REQUIRED' using errcode='42501';
   end if;
+  if exists(select 1 from public.merchants where id=p_merchant_id and status::text in ('SUSPENDED','REJECTED')) then
+    raise exception 'MERCHANT_RESTRICTED' using errcode='42501';
+  end if;
   select sum(q)::integer,jsonb_agg(jsonb_build_object('tier_code',code,'quantity',q) order by code)
     into v_count,v_cart from (
       select j->>'tier_code' code,sum((j->>'quantity')::integer)::integer q
@@ -91,7 +96,7 @@ begin
     select p.code,p.name,(j->>'quantity')::integer,p.original_price_eur,p.current_price_eur,t.terms_version,t.commercial_config
     from jsonb_array_elements(v_cart) j join public.public_catalog p on p.code=j->>'tier_code'
     join public.tiers t on t.code=p.code
-    where p.current_price_eur>0 and p.original_price_eur>=p.current_price_eur;
+    where t.is_active and p.current_price_eur>0 and p.original_price_eur>=p.current_price_eur;
   if (select count(*) from pg_temp.phase1_checkout_snapshot)<>jsonb_array_length(v_cart) then
     raise exception 'PLAN_NOT_AVAILABLE' using errcode='22023';
   end if;
@@ -160,7 +165,7 @@ begin
   update public.platform_payments set status='CONFIRMED',provider_transaction_id=p_provider_transaction_id,
     provider_payload=coalesce(p_provider_payload,'{}'::jsonb),confirmed_at=now(),updated_at=now() where id=v_payment.id;
   update public.platform_orders set status='PAID',paid_at=now(),updated_at=now() where id=v_order.id;
-  update public.merchants set status='ACTIVE',is_demo=false,processing_enabled=false,updated_at=now()
+  update public.merchants set status=case when status::text in ('SUSPENDED','REJECTED') then status else 'ACTIVE' end,is_demo=false,processing_enabled=false,updated_at=now()
     where id=v_order.merchant_id;
   select jsonb_agg(id order by id) into v_ids from public.licenses where order_id=v_order.id;
   insert into public.admin_audit_logs(actor_user_id,action,target_type,target_id,after_state,reason)
@@ -183,6 +188,9 @@ begin
   if not exists(select 1 from public.merchant_members where merchant_id=p_merchant_id and user_id=p_actor and role='OWNER') then
     raise exception 'MERCHANT_OWNER_REQUIRED' using errcode='42501';
   end if;
+  if not exists(select 1 from public.merchants where id=p_merchant_id and status='ACTIVE') then
+    raise exception 'MERCHANT_NOT_ACTIVE' using errcode='42501';
+  end if;
   select * into v_license from public.licenses where id=p_license_id and merchant_id=p_merchant_id for update;
   if not found or v_license.status<>'ACTIVE' then raise exception 'LICENSE_NOT_ACTIVE' using errcode='42501'; end if;
   if not exists(select 1 from public.platform_orders where id=v_license.order_id and status='PAID') then
@@ -204,3 +212,26 @@ end;
 $$;
 revoke all on function public.rotate_license_api_key(uuid,uuid,uuid,text,text,text) from public,anon,authenticated;
 grant execute on function public.rotate_license_api_key(uuid,uuid,uuid,text,text,text) to service_role;
+
+-- Permit at most one independent provider reconciliation per order every 30 seconds.
+-- No client can invoke this RPC directly.
+create function public.claim_license_reconciliation(p_order_id uuid,p_buyer_user_id uuid,p_merchant_id uuid)
+returns jsonb language plpgsql security invoker set search_path=public,pg_temp
+as $$
+declare v_payment public.platform_payments%rowtype;
+begin
+  if not exists(select 1 from public.platform_orders where id=p_order_id
+    and buyer_user_id=p_buyer_user_id and merchant_id=p_merchant_id and status='PENDING_PAYMENT') then
+    return null;
+  end if;
+  update public.platform_payments set last_reconcile_at=now()
+    where order_id=p_order_id and provider='MISTIC_PAY' and status in ('PENDING','VERIFYING','FAILED')
+    and (last_reconcile_at is null or last_reconcile_at<now()-interval '30 seconds')
+    returning * into v_payment;
+  if not found then return null; end if;
+  return jsonb_build_object('id',v_payment.id,'provider_transaction_id',v_payment.provider_transaction_id,
+    'client_transaction_id',v_payment.client_transaction_id,'amount',v_payment.amount,'currency',v_payment.currency);
+end;
+$$;
+revoke all on function public.claim_license_reconciliation(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.claim_license_reconciliation(uuid,uuid,uuid) to service_role;
