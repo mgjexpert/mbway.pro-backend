@@ -20,8 +20,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     supabasePublishableKey: key,
     allowedOrigin: env.MBWAY_APP_ORIGIN ?? "http://localhost:3000",
     supabaseServiceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY ?? null,
-    misticPayClientId: env.MISTIC_PAY_CLIENT_ID ?? null,
-    misticPayClientSecret: env.MISTIC_PAY_CLIENT_SECRET ?? null,
+    misticPayClientId: env.MISTIC_PAY_CLIENT_ID ?? env.MISTIC_PAY_ACCESS_CLIENT_ID ?? null,
+    misticPayClientSecret: env.MISTIC_PAY_CLIENT_SECRET ?? env.MISTIC_PAY_ACCESS_CLIENT_SECRET ?? null,
     misticPayApiBase: (env.MISTIC_PAY_API_BASE ?? "https://api.misticpay.com/api").replace(/\/$/, ""),
     credentialsEncryptionKey: env.MBWAY_CREDENTIALS_ENCRYPTION_KEY ?? null,
   };
