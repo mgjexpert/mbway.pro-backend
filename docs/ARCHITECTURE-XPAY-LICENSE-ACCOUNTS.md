@@ -20,7 +20,7 @@ Scope: license acquisition, license instances, merchant-scoped virtual accounts 
 - Three internal XPAY Stores, one per SIBS license tier.
 - One XPAY API key per internal Store, scoped to that Store.
 - Provider credentials, routing, Stripe and financial processing.
-- Checkout sessions/payment intents for MBWAY.PRO license purchases.
+- Checkout sessions/payment intents for MBWAY.PRO license purchases only if a dedicated license-sale Store and its contract are separately confirmed; the existing MBWAY.PRO billing rail remains independent until then.
 - Payment transaction source of truth and signed/authenticated event delivery.
 - Provider settlement/transaction data supplied to MBWAY.PRO for payout forecasts when the data contract supports it.
 
@@ -73,7 +73,7 @@ Required relations:
 - Order 1:N Order Items
 - Order Item 1:N License Instances (quantity expansion)
 - License Instance 1:1 Virtual Payment Account
-- License Instance 1:1 Merchant API Key (one active key at issuance; rotation creates key history)
+- License Instance 1:1 Merchant API Key (one active key after owner claim; rotation creates key history)
 - License Product N:1 Internal Route/Store mapping
 
 Each purchased unit becomes a separate license instance. Do not use order_id as a unique key on licenses. Use unique order_item_id + unit_index (or an idempotent source_item_key) to prevent duplicates while allowing quantity > 1.
@@ -85,12 +85,12 @@ The account reference is a random, unique, non-sequential public identifier, e.g
 1. Merchant selects one or more catalog products and quantities.
 2. MBWAY.PRO backend reads active catalog prices and terms; browser-supplied prices are ignored.
 3. Backend creates an order and item snapshots with a stable order reference.
-4. Backend creates a payment/checkout session through the XPAY platform integration, using the designated platform purchase Store/key agreed for license sales. The three merchant processing Stores must not automatically be assumed to be the purchase-processing Store.
-5. XPAY returns a session/payment reference. MBWAY.PRO stores it against the order.
-6. XPAY delivers a signed/authenticated webhook with event ID, payment ID, order reference, amount, currency, final status and timestamp.
+4. Backend creates the purchase payment using the configured license-billing rail. MisticPay PIX is the currently implemented path; manual IBAN/USDT require independent confirmation. XPAY license collection is pending a confirmed dedicated purchase Store and verified contract. Never assume any A/B/C processing Store is the billing Store.
+5. The billing rail returns a session/payment reference. MBWAY.PRO stores it against the order.
+6. The billing rail delivers an authenticated event, or the admin records independent evidence for a manual payment. Verify the actual provider contract; do not trust browser redirects or unauthenticated status.
 7. MBWAY.PRO verifies authenticity, deduplicates event ID, fetches payment status server-to-server when required, and validates reference, amount, currency and final paid status.
-8. A single database transaction marks the order paid and expands each quantity into license instances, virtual account references and merchant API-key records.
-9. The merchant receives the one-time plaintext MBWAY.PRO API key for each new license account. The raw key is never retrievable afterwards.
+8. A single database transaction marks the order paid and expands each quantity into license instances and virtual account references.
+9. The authenticated merchant owner claims or rotates an API key for each active license account; generate the raw secret only within this synchronous response, store its hash only, and never issue plaintext keys in an unattended webhook.
 10. A reconciliation job/admin action retries missed event processing without duplicate licenses.
 
 The browser return URL is informational only and can never activate an order.
