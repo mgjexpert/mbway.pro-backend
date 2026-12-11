@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AppConfig } from "./config.js";
+import { parseCart, isCheckoutId, normalizeCpf, type CartItem } from "./license-cart.js";
 import { getMerchantForUser, getUser, SupabaseError } from "./supabase.js";
 
 type Json = Record<string, any>;
@@ -17,7 +18,8 @@ async function body(req: IncomingMessage): Promise<Json> {
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of req) { const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); size += b.length; if (size > 64_000) throw new SupabaseError("Payload too large",413); chunks.push(b); }
   if (!size) return {};
-  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  let parsed:unknown;
+  try { parsed=JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new SupabaseError("Invalid JSON body",400); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new SupabaseError("Invalid JSON body",400);
   return parsed as Json;
 }
@@ -74,7 +76,7 @@ async function mistic(config:AppConfig, path:string, payload:Json):Promise<Json>
   const authorization=Buffer.from(`${config.misticPayClientId}:${config.misticPayClientSecret}`).toString("base64");
   const response=await fetch(`${config.misticPayApiBase||MISTIC_BASE}${path}`,{
     method:"POST",headers:{authorization:`Basic ${authorization}`,"content-type":"application/json"},
-    body:JSON.stringify(payload),cache:"no-store"
+    body:JSON.stringify(payload),cache:"no-store",signal:AbortSignal.timeout(15000)
   });
   const data=await response.json().catch(()=>({}));
   if(!response.ok) throw new SupabaseError(typeof data.message==="string"?data.message:"MisticPay request failed.",response.status);
@@ -92,10 +94,62 @@ function minorUnits(amount:number,currency:string):number {
   const zero=["BIF","CLP","DJF","GNF","JPY","KMF","KRW","MGA","PYG","RWF","UGX","VND","VUV","XAF","XOF","XPF"];
   return Math.round(amount*(zero.includes(currency.toUpperCase())?1:100));
 }
+function licenseEngineV2():boolean { return process.env.MBWAY_LICENSE_ENGINE_V2==="true"; }
+
+async function createCheckoutV2(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
+  const {user,merchant}=await merchantContext(req,config);
+  await requireMerchantOwner(user.id,merchant as Json,config);
+  const input=await body(req);
+  if(!isCheckoutId(input.request_id)) return fail(res,400,"INVALID_REQUEST_ID","O identificador de checkout deve ser um UUID v4.");
+  let cart:CartItem[];
+  try { cart=parseCart(input.items); } catch { return fail(res,400,"INVALID_CART","Seleciona entre 1 e 20 licenças válidas."); }
+  const payerName=String(input.payer_name||merchant.display_name||"").trim().slice(0,120);
+  const payerDocument=normalizeCpf(input.payer_document);
+  if(payerName.length<2||!payerDocument) return fail(res,400,"INVALID_CHECKOUT","Nome e CPF válido são obrigatórios.");
+  if(!config.misticPayClientId||!config.misticPayClientSecret) return fail(res,503,"BILLING_NOT_CONFIGURED","A cobrança PIX ainda não está configurada.");
+  // A previously reserved operation must keep its original quote and must never create a second PIX.
+  const previous=await db(config,`platform_orders?select=fx_rate&id=eq.${input.request_id}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&limit=1`);
+  let rate=Number(previous?.[0]?.fx_rate);
+  if(!Number.isFinite(rate)||rate<=0){
+    const response=await fetch("https://open.er-api.com/v6/latest/EUR",{cache:"no-store",signal:AbortSignal.timeout(10000)});
+    const fx=await response.json() as Json; rate=Number(fx?.rates?.BRL);
+    if(!response.ok||fx.result!=="success"||!Number.isFinite(rate)||rate<=0) throw new SupabaseError("Cotação indisponível.",503);
+  }
+  const token=randomBytes(32).toString("base64url");
+  const checkout=await rpc(config,"create_license_checkout",{
+    p_order_id:input.request_id,p_buyer_user_id:user.id,p_merchant_id:merchant.id,p_items:cart,
+    p_fx_rate:rate,p_webhook_token_hash:sha(token)
+  }) as Json;
+  if(checkout.created!==true){
+    const {client_reference,created,...publicCheckout}=checkout;
+    return json(res,200,{data:publicCheckout,idempotent_replay:true});
+  }
+  const webhookUrl=`${process.env.MBWAY_PUBLIC_API_URL||"https://api.mbway.pro"}/api/webhooks/misticpay?token=${encodeURIComponent(token)}`;
+  try {
+    const response=await mistic(config,"/transactions/create",{
+      amount:Number(checkout.amount_brl),payerName,payerDocument,transactionId:checkout.client_reference,
+      description:"MBWAY.PRO - Licenças",projectWebhook:webhookUrl
+    });
+    const data=response.data||{};
+    const pix={copy_paste:data.copyPaste||null,qr_code_base64:data.qrCodeBase64||null,qr_code_url:data.qrcodeUrl||null};
+    if(!pix.copy_paste&&!pix.qr_code_base64&&!pix.qr_code_url) throw new Error("PIX response incomplete");
+    // Do not downgrade a payment confirmed by a concurrent webhook.
+    await db(config,`platform_payments?id=eq.${checkout.payment_id}&status=eq.VERIFYING`,{
+      method:"PATCH",body:JSON.stringify({status:"PENDING",provider_transaction_id:String(data.transactionId||checkout.client_reference),
+        pix_copy_paste:pix.copy_paste,pix_qr_code_base64:pix.qr_code_base64,pix_qr_code_url:pix.qr_code_url})
+    });
+    return json(res,201,{data:{order_id:checkout.order_id,payment_id:checkout.payment_id,status:checkout.status,payment_status:"PENDING",amount_eur:checkout.amount_eur,amount_brl:checkout.amount_brl,fx_rate:checkout.fx_rate,currency:"BRL",pix}});
+  } catch {
+    // An upstream timeout is not proof of failure. Keep the reservation; no second create call.
+    return json(res,202,{data:{order_id:checkout.order_id,payment_id:checkout.payment_id,status:checkout.status,payment_status:"VERIFYING",amount_eur:checkout.amount_eur,amount_brl:checkout.amount_brl,fx_rate:checkout.fx_rate,currency:"BRL",pix:{},message:"Pagamento em verificação. Não repitas a cobrança."}});
+  }
+}
+
 async function createCheckout(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
   const {user,merchant}=await merchantContext(req,config);
   if(!config.misticPayClientId||!config.misticPayClientSecret) return fail(res,503,"BILLING_NOT_CONFIGURED","A cobrança PIX ainda não está configurada.");
   const input=await body(req);
+  if(input.items!==undefined) return fail(res,503,"MULTI_LICENSE_NOT_READY","A compra de várias licenças ainda não está disponível.");
   const tierCode=String(input.tier_code||"").trim().toUpperCase();
   const payerName=String(input.payer_name||merchant.display_name||"").trim().slice(0,120);
   const payerDocument=String(input.payer_document||"").replace(/\D/g,"");
@@ -156,7 +210,8 @@ async function verifyMisticPayment(payment:Json,config:AppConfig):Promise<void> 
   const tx=(checked.transaction||checked.data?.transaction||checked.data||{}) as Json;
   if(tx.transactionState!=="COMPLETO"||tx.transactionType!=="DEPOSITO") return;
   const amount=Number(tx.value);
-  if(!Number.isFinite(amount)||Math.abs(amount-Number(payment.amount))>0.01) throw new SupabaseError("MisticPay amount does not match the order.",409);
+  if(tx.transactionId!=null && ![providerId,String(payment.client_transaction_id)].includes(String(tx.transactionId))) throw new SupabaseError("Payment reference mismatch.",409);
+  if(!Number.isFinite(amount)||amount!==Number(payment.amount)) throw new SupabaseError("MisticPay amount does not match the order.",409);
   await rpc(config,"confirm_platform_payment",{
     p_payment_id:payment.id,p_provider_transaction_id:providerId,p_verified_amount:amount,
     p_verified_currency:"BRL",p_provider_payload:checked
@@ -167,27 +222,34 @@ async function misticWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
   if(token.length<32) return fail(res,401,"WEBHOOK_UNAUTHORIZED","Webhook token inválido.");
   const payload=await body(req); const txId=String(payload.transactionId||"");
   if(!txId) return fail(res,400,"INVALID_WEBHOOK","transactionId ausente.");
-  const rows=await db(config,`platform_payments?select=*&or=(provider_transaction_id.eq.${encodeURIComponent(txId)},client_transaction_id.eq.${encodeURIComponent(txId)})&limit=1`);
+  const rows=await db(config,`platform_payments?select=*&provider=eq.MISTIC_PAY&webhook_token_hash=eq.${sha(token)}&limit=1`);
   const payment=rows?.[0];
-  if(!payment||!payment.webhook_token_hash||!timingSafeEqual(Buffer.from(sha(token)),Buffer.from(String(payment.webhook_token_hash))))
+  if(!payment||!payment.webhook_token_hash||String(payment.webhook_token_hash).length!==64||!timingSafeEqual(Buffer.from(sha(token)),Buffer.from(String(payment.webhook_token_hash)))||![String(payment.provider_transaction_id),String(payment.client_transaction_id)].includes(txId))
     return fail(res,401,"WEBHOOK_UNAUTHORIZED","Webhook não reconhecido.");
   await db(config,"webhook_inbox",{method:"POST",headers:{"prefer":"resolution=ignore-duplicates"},body:JSON.stringify({source_adapter:"MISTIC_PAY",external_event_id:`${txId}:${String(payload.status||"UNKNOWN")}`,event_type:"TRANSACTION_STATUS",payload,signature_verified:false,processing_status:"RECEIVED"})}).catch(()=>{});
   if(payload.status==="COMPLETO") await verifyMisticPayment(payment,config);
-  else if(["FALHA","CANCELADO"].includes(String(payload.status))) {
-    await db(config,`platform_payments?id=eq.${payment.id}&status=eq.PENDING`,{method:"PATCH",body:JSON.stringify({status:"FAILED",provider_payload:payload})});
-  }
+  // Unverified failure notifications never change the financial state.
   json(res,200,{received:true});
 }
 
+async function reconcileLicenseOrder(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
+  const {user,merchant}=await merchantContext(req,config);
+  const orderId=url.pathname.split("/").at(-2);
+  if(!isCheckoutId(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador inválido.");
+  const payment=await rpc(config,"claim_license_reconciliation",{p_order_id:orderId,p_buyer_user_id:user.id,p_merchant_id:merchant.id});
+  if(payment) await verifyMisticPayment(payment,config);
+  // Not a confirmation; the merchant must read the authoritative order state.
+  json(res,200,{data:{order_id:orderId,checked:Boolean(payment)}});
+}
 async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {user}=await merchantContext(req,config);
+  const {user,merchant}=await merchantContext(req,config);
   const orderId=url.pathname.split("/").pop()||"";
   if(!/^[0-9a-f-]{36}$/i.test(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador de encomenda inválido.");
-  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&limit=1`);
+  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&limit=1`);
   const order=orders?.[0]; if(!order) return fail(res,404,"ORDER_NOT_FOUND","Encomenda não encontrada.");
   const [items,payments]=await Promise.all([
     db(config,`platform_order_items?select=id,tier_code,tier_name,quantity,unit_price_eur,discount_eur,final_price_eur&order_id=eq.${orderId}`),
-    db(config,`platform_payments?select=id,status,provider,amount,currency,pix_copy_paste,pix_qr_code_base64,pix_qr_code_url,confirmed_at,created_at&order_id=eq.${orderId}&order=created_at.desc&limit=1`)
+    db(config,`platform_payments?select=id,status,amount,currency,pix_copy_paste,pix_qr_code_base64,pix_qr_code_url,confirmed_at,created_at&order_id=eq.${orderId}&order=created_at.desc&limit=1`)
   ]);
   json(res,200,{data:{...order,items,payment:payments?.[0]||null}});
 }
@@ -209,11 +271,23 @@ async function paymentMerchantContext(req:IncomingMessage,config:AppConfig):Prom
   if(!merchants?.[0]) throw new SupabaseError("Merchant account not found.",404);
   return {merchant:merchants[0] as Json};
 }
+async function issueLicenseKey(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
+  const {user,merchant}=await merchantContext(req,config);
+  await requireMerchantOwner(user.id,merchant as Json,config);
+  const input=await body(req);
+  if(!isCheckoutId(input.license_id)) return fail(res,400,"INVALID_LICENSE","Licença inválida.");
+  const key=`mbp_live_${randomBytes(32).toString("base64url")}`;
+  const metadata=await rpc(config,"rotate_license_api_key",{
+    p_license_id:input.license_id,p_merchant_id:merchant.id,p_actor:user.id,p_key_hash:sha(key),
+    p_key_prefix:key.slice(0,20),p_label:String(input.label||"License API key").trim().slice(0,80)
+  });
+  json(res,201,{data:{...metadata,key},warning:"Guarda a chave agora. A chave anterior desta licença foi revogada."});
+}
 async function merchantApiKeys(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
   const {user,merchant}=await merchantContext(req,config);
   if(req.method==="POST"||req.method==="DELETE") await requireMerchantOwner(user.id,merchant as Json,config);
   if(req.method==="GET") {
-    const rows=await db(config,`merchant_api_keys?select=id,label,key_prefix,status,last_used_at,created_at,revoked_at&merchant_id=eq.${merchant.id}&order=created_at.desc`);
+    const rows=await db(config,`merchant_api_keys?select=id,label,key_prefix,status,last_used_at,created_at,revoked_at${licenseEngineV2()?",license_id":""}&merchant_id=eq.${merchant.id}&order=created_at.desc`);
     return json(res,200,{data:rows});
   }
   if(req.method==="POST"&&(merchant.status!=="ACTIVE"||merchant.processing_enabled!==true)) throw new SupabaseError("A licença ativa é necessária para emitir chaves de API.",403);
@@ -256,12 +330,12 @@ async function adminBilling(req:IncomingMessage,res:ServerResponse,config:AppCon
 }
 
 async function myOrders(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {user}=await merchantContext(req,config);
+  const {user,merchant}=await merchantContext(req,config);
   if(url.pathname==="/api/licenses/me") {
-    const rows=await db(config,`licenses?select=id,public_code,tier_code,status,is_perpetual,activated_at,expires_at,created_at&buyer_user_id=eq.${user.id}&order=created_at.desc`);
+    const rows=await db(config,`licenses?select=id,public_code,tier_code,status,is_perpetual,activated_at,expires_at,created_at${licenseEngineV2()?",account_reference,order_id,unit_index":""}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&order=created_at.desc`);
     return json(res,200,{data:rows});
   }
-  const rows=await db(config,`platform_orders?select=id,status,currency,base_amount,discount_amount,final_amount_eur,amount_brl,fx_rate,created_at,paid_at,platform_order_items(tier_code,tier_name)&buyer_user_id=eq.${user.id}&order=created_at.desc`);
+  const rows=await db(config,`platform_orders?select=id,status,currency,base_amount,discount_amount,final_amount_eur,amount_brl,fx_rate,created_at,paid_at,platform_order_items(tier_code,tier_name)&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&order=created_at.desc`);
   json(res,200,{data:rows});
 }
 async function connectStripe(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
@@ -366,14 +440,15 @@ async function stripeWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
 export async function handleBillingRequest(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<boolean> {
   const path=url.pathname;
   try {
-    if(req.method==="POST"&&path==="/api/billing/checkout"){await createCheckout(req,res,config);return true;}
+    if(req.method==="POST"&&path==="/api/billing/checkout"){if(licenseEngineV2()) await createCheckoutV2(req,res,config); else await createCheckout(req,res,config);return true;}
+    if(req.method==="POST"&&/^\/api\/billing\/orders\/[a-f0-9-]{36}\/reconcile$/i.test(path)){if(!licenseEngineV2()) fail(res,503,"RECONCILIATION_NOT_AVAILABLE","Verificação temporariamente indisponível.");else await reconcileLicenseOrder(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/billing/orders"){await myOrders(req,res,config,url);return true;}
     if(req.method==="GET"&&path.startsWith("/api/billing/orders/")&&(path.split("/").pop()||"").length===36){await orderDetail(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/licenses/me"){await myOrders(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/providers/stripe/connect"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração direta de meios de pagamento não está disponível nesta fase.");return true;}
     if(req.method==="GET"&&path==="/api/providers"){fail(res,410,"PROVIDER_SETUP_RETIRED","A configuração direta de meios de pagamento não está disponível nesta fase.");return true;}
-    if(req.method==="POST"&&path==="/api/merchant/api-keys"){fail(res,503,"LICENSE_KEY_PROVISIONING_PENDING","A emissão de chaves por licença ainda não está disponível.");return true;}
+    if(req.method==="POST"&&path==="/api/merchant/api-keys"){if(licenseEngineV2()) await issueLicenseKey(req,res,config); else fail(res,503,"LICENSE_KEY_PROVISIONING_PENDING","A emissão de chaves por licença ainda não está disponível.");return true;}
     if(req.method==="GET"&&path==="/api/merchant/api-keys"){await merchantApiKeys(req,res,config);return true;}
     if(req.method==="DELETE"&&path.startsWith("/api/merchant/api-keys/")){await revokeMerchantApiKey(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/payments"){await listMerchantPayments(req,res,config);return true;}

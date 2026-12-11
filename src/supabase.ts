@@ -37,11 +37,12 @@ export async function getMerchantForUser(config: AppConfig, accessToken: string,
   if (!config.supabaseUrl || !config.supabasePublishableKey) throw new SupabaseError("Database service is not configured.", 503);
   const headers = { apikey: config.supabasePublishableKey, authorization: `Bearer ${accessToken}`, accept: "application/json" };
   const membershipUrl = new URL("/rest/v1/merchant_members", config.supabaseUrl);
-  membershipUrl.searchParams.set("select", "merchant_id,role"); membershipUrl.searchParams.set("user_id", `eq.${userId}`); membershipUrl.searchParams.set("limit", "1");
+  membershipUrl.searchParams.set("select", "merchant_id,role"); membershipUrl.searchParams.set("user_id", `eq.${userId}`); membershipUrl.searchParams.set("limit", "2");
   const membershipResponse = await fetch(membershipUrl, { headers });
   if (!membershipResponse.ok) throw new SupabaseError("Could not load merchant membership.", membershipResponse.status);
   const memberships: unknown = await membershipResponse.json();
   if (!Array.isArray(memberships) || memberships.length === 0) return null;
+  if (memberships.length > 1) throw new SupabaseError("Select a merchant before continuing.", 409);
   const membership = memberships[0] as { merchant_id?: string; role?: string };
   if (!membership.merchant_id) return null;
   const merchantUrl = new URL("/rest/v1/merchants", config.supabaseUrl);
