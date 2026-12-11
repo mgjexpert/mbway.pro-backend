@@ -5,7 +5,7 @@ create role authenticated nologin;
 create role service_role nologin bypassrls;
 create schema auth;
 create table auth.users(id uuid primary key);
-create type public.merchant_status as enum ('PENDING_ONBOARDING','DEMO','ACTIVE','SUSPENDED');
+create type public.merchant_status as enum ('PENDING_ONBOARDING','DEMO','ACTIVE','SUSPENDED','REJECTED');
 create table public.merchants(id uuid primary key,status public.merchant_status default 'DEMO',is_demo boolean default true,tier_code text,updated_at timestamptz default now());
 create table public.merchant_members(merchant_id uuid references public.merchants,user_id uuid references auth.users,role text,primary key(merchant_id,user_id));
 create table public.tiers(code text primary key,name text not null,terms_version text,commercial_config jsonb default '{}'::jsonb,price numeric(14,2),is_active boolean default true);
@@ -51,6 +51,9 @@ begin
   v_checkout:=public.create_license_checkout(v_order,v_user,v_merchant,v_cart,6,repeat('a',64));
   if (v_checkout->>'created')::boolean is not true or (v_checkout->>'amount_brl')::numeric<>2700 then raise exception 'Incorrect checkout total'; end if;
   v_payment:=(v_checkout->>'payment_id')::uuid;
+  if public.claim_license_reconciliation(v_order,v_other,v_foreign) is not null then raise exception 'Cross-tenant reconciliation'; end if;
+  if public.claim_license_reconciliation(v_order,v_user,v_merchant) is null then raise exception 'Initial reconciliation unavailable'; end if;
+  if public.claim_license_reconciliation(v_order,v_user,v_merchant) is not null then raise exception 'Reconciliation throttle failed'; end if;
   v_replay:=public.create_license_checkout(v_order,v_user,v_merchant,v_cart,7,repeat('b',64));
   if (v_replay->>'created')::boolean is not false or (v_replay->>'payment_id')::uuid<>v_payment or (v_replay->>'amount_brl')::numeric<>2700 then raise exception 'Incorrect replay'; end if;
   begin
@@ -70,7 +73,10 @@ begin
     raise exception 'Wrong payment currency accepted';
   exception when sqlstate '22023' then null; end;
   if exists(select 1 from public.licenses) then raise exception 'Provisioned before confirmation'; end if;
+  update public.merchants set status='SUSPENDED' where id=v_merchant;
   v_paid:=public.confirm_platform_payment(v_payment,'provider-test',2700,'BRL');
+  if (select status from public.merchants where id=v_merchant)<>'SUSPENDED' then raise exception 'Payment bypassed merchant restriction'; end if;
+  update public.merchants set status='ACTIVE' where id=v_merchant;
   if jsonb_array_length(v_paid->'license_ids')<>3 then raise exception 'Expected three licenses'; end if;
   if (select count(distinct account_reference) from public.licenses where order_id=v_order)<>3 then raise exception 'Account references not unique'; end if;
   if (select count(*) from public.licenses where order_id=v_order and tier_code='SIBS_D0_LIMITED')<>2 then raise exception 'Incorrect quantity expansion'; end if;
