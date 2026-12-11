@@ -45,7 +45,7 @@ export async function getMerchantForUser(config: AppConfig, accessToken: string,
   const membership = memberships[0] as { merchant_id?: string; role?: string };
   if (!membership.merchant_id) return null;
   const merchantUrl = new URL("/rest/v1/merchants", config.supabaseUrl);
-  merchantUrl.searchParams.set("select", "id,display_name,company_name,status,is_demo,tier_code,created_at"); merchantUrl.searchParams.set("id", `eq.${membership.merchant_id}`); merchantUrl.searchParams.set("limit", "1");
+  merchantUrl.searchParams.set("select", "id,display_name,company_name,status,is_demo,tier_code,processing_enabled,created_at"); merchantUrl.searchParams.set("id", `eq.${membership.merchant_id}`); merchantUrl.searchParams.set("limit", "1");
   const merchantResponse = await fetch(merchantUrl, { headers });
   if (!merchantResponse.ok) throw new SupabaseError("Could not load merchant profile.", merchantResponse.status);
   const merchants: unknown = await merchantResponse.json();
