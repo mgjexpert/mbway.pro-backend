@@ -232,11 +232,20 @@ async function misticWebhook(req:IncomingMessage,res:ServerResponse,config:AppCo
   json(res,200,{received:true});
 }
 
+async function reconcileLicenseOrder(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
+  const {user,merchant}=await merchantContext(req,config);
+  const orderId=url.pathname.split("/").at(-2);
+  if(!isCheckoutId(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador inválido.");
+  const payment=await rpc(config,"claim_license_reconciliation",{p_order_id:orderId,p_buyer_user_id:user.id,p_merchant_id:merchant.id});
+  if(payment) await verifyMisticPayment(payment,config);
+  // Not a confirmation; the merchant must read the authoritative order state.
+  json(res,200,{data:{order_id:orderId,checked:Boolean(payment)}});
+}
 async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {user}=await merchantContext(req,config);
+  const {user,merchant}=await merchantContext(req,config);
   const orderId=url.pathname.split("/").pop()||"";
   if(!/^[0-9a-f-]{36}$/i.test(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador de encomenda inválido.");
-  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&limit=1`);
+  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&limit=1`);
   const order=orders?.[0]; if(!order) return fail(res,404,"ORDER_NOT_FOUND","Encomenda não encontrada.");
   const [items,payments]=await Promise.all([
     db(config,`platform_order_items?select=id,tier_code,tier_name,quantity,unit_price_eur,discount_eur,final_price_eur&order_id=eq.${orderId}`),
@@ -321,12 +330,12 @@ async function adminBilling(req:IncomingMessage,res:ServerResponse,config:AppCon
 }
 
 async function myOrders(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {user}=await merchantContext(req,config);
+  const {user,merchant}=await merchantContext(req,config);
   if(url.pathname==="/api/licenses/me") {
-    const rows=await db(config,`licenses?select=id,public_code,tier_code,status,is_perpetual,activated_at,expires_at,created_at${licenseEngineV2()?",account_reference,order_id,unit_index":""}&buyer_user_id=eq.${user.id}&order=created_at.desc`);
+    const rows=await db(config,`licenses?select=id,public_code,tier_code,status,is_perpetual,activated_at,expires_at,created_at${licenseEngineV2()?",account_reference,order_id,unit_index":""}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&order=created_at.desc`);
     return json(res,200,{data:rows});
   }
-  const rows=await db(config,`platform_orders?select=id,status,currency,base_amount,discount_amount,final_amount_eur,amount_brl,fx_rate,created_at,paid_at,platform_order_items(tier_code,tier_name)&buyer_user_id=eq.${user.id}&order=created_at.desc`);
+  const rows=await db(config,`platform_orders?select=id,status,currency,base_amount,discount_amount,final_amount_eur,amount_brl,fx_rate,created_at,paid_at,platform_order_items(tier_code,tier_name)&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&order=created_at.desc`);
   json(res,200,{data:rows});
 }
 async function connectStripe(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
@@ -432,6 +441,7 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
   const path=url.pathname;
   try {
     if(req.method==="POST"&&path==="/api/billing/checkout"){if(licenseEngineV2()) await createCheckoutV2(req,res,config); else await createCheckout(req,res,config);return true;}
+    if(req.method==="POST"&&/^\/api\/billing\/orders\/[a-f0-9-]{36}\/reconcile$/i.test(path)){if(!licenseEngineV2()) fail(res,503,"RECONCILIATION_NOT_AVAILABLE","Verificação temporariamente indisponível.");else await reconcileLicenseOrder(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/billing/orders"){await myOrders(req,res,config,url);return true;}
     if(req.method==="GET"&&path.startsWith("/api/billing/orders/")&&(path.split("/").pop()||"").length===36){await orderDetail(req,res,config,url);return true;}
     if(req.method==="GET"&&path==="/api/licenses/me"){await myOrders(req,res,config,url);return true;}
