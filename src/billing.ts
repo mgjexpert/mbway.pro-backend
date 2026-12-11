@@ -185,6 +185,27 @@ async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConf
   json(res,200,{data:{...order,items,payment:payments?.[0]||null}});
 }
 
+
+async function listMerchantPayments(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
+  const {merchant}=await merchantContext(req,config);
+  const rows=await db(config,`payments?select=id,merchant_reference,amount,currency,status,succeeded_at,created_at,metadata&merchant_id=eq.${merchant.id}&order=created_at.desc&limit=100`);
+  json(res,200,{data:rows});
+}
+async function adminBilling(req:IncomingMessage,res:ServerResponse,config:AppConfig):Promise<void> {
+  const token=authToken(req); if(!token) throw new SupabaseError("Authentication required.",401);
+  const user=await getUser(config,token);
+  const admins=await db(config,`admin_members?select=role&user_id=eq.${user.id}&limit=1`);
+  const role=admins?.[0]?.role;
+  if(!["SUPER_ADMIN","FINANCE_ADMIN","PROVIDER_ADMIN","OPERATIONS_ADMIN","SUPPORT"].includes(String(role))) throw new SupabaseError("ADMIN_REQUIRED",403);
+  const orders=await db(config,"platform_orders?select=id,buyer_user_id,merchant_id,status,currency,final_amount_eur,amount_brl,fx_rate,created_at,paid_at&order=created_at.desc&limit=100");
+  const ids=(orders||[]).map((o:Json)=>o.id).filter(Boolean);
+  const payments=ids.length?await db(config,`platform_payments?select=id,order_id,status,provider,provider_transaction_id,amount,currency,confirmed_at&order_id=in.(${ids.join(",")})`):[];
+  const merchants=ids.length?await db(config,`merchants?select=id,display_name,company_name,email&id=in.(${(orders||[]).map((o:Json)=>o.merchant_id).join(",")})`):[];
+  const result=(orders||[]).map((o:Json)=>({...o,merchant:(merchants||[]).find((m:Json)=>m.id===o.merchant_id)||null,
+    payment:(payments||[]).find((p:Json)=>p.order_id===o.id)||null}));
+  json(res,200,{data:result});
+}
+
 async function myOrders(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
   const {user}=await merchantContext(req,config);
   if(url.pathname==="/api/licenses/me") {
@@ -302,7 +323,9 @@ export async function handleBillingRequest(req:IncomingMessage,res:ServerRespons
     if(req.method==="POST"&&path==="/api/webhooks/misticpay"){await misticWebhook(req,res,config,url);return true;}
     if(req.method==="POST"&&path==="/api/providers/stripe/connect"){await connectStripe(req,res,config);return true;}
     if(req.method==="GET"&&path==="/api/providers"){await providersList(req,res,config);return true;}
+    if(req.method==="GET"&&path==="/api/payments"){await listMerchantPayments(req,res,config);return true;}
     if(req.method==="POST"&&path==="/api/payments"){await createMerchantPayment(req,res,config);return true;}
+    if(req.method==="GET"&&path==="/api/admin/billing"){await adminBilling(req,res,config);return true;}
     if(req.method==="POST"&&path==="/api/webhooks/stripe"){await stripeWebhook(req,res,config);return true;}
     return false;
   } catch(error) {
