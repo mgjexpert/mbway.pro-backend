@@ -17,7 +17,12 @@ async function body(req: IncomingMessage): Promise<Json> {
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of req) { const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); size += b.length; if (size > 64_000) throw new SupabaseError("Payload too large",413); chunks.push(b); }
   if (!size) return {};
-  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new SupabaseError("Invalid JSON body", 400);
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new SupabaseError("Invalid JSON body",400);
   return parsed as Json;
 }
@@ -150,44 +155,81 @@ async function createCheckout(req:IncomingMessage,res:ServerResponse,config:AppC
     throw error;
   }
 }
-async function verifyMisticPayment(payment:Json,config:AppConfig):Promise<void> {
-  const providerId=String(payment.provider_transaction_id||payment.client_transaction_id);
-  const checked=await mistic(config,"/transactions/check",{transactionId:providerId});
-  const tx=(checked.transaction||checked.data?.transaction||checked.data||{}) as Json;
-  if(tx.transactionState!=="COMPLETO"||tx.transactionType!=="DEPOSITO") return;
-  const amount=Number(tx.value);
-  if(!Number.isFinite(amount)||Math.abs(amount-Number(payment.amount))>0.01) throw new SupabaseError("MisticPay amount does not match the order.",409);
-  await rpc(config,"confirm_platform_payment",{
-    p_payment_id:payment.id,p_provider_transaction_id:providerId,p_verified_amount:amount,
-    p_verified_currency:"BRL",p_provider_payload:checked
+function brlMinorUnits(value: unknown): bigint | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const match = /^(\d{1,16})(?:\.(\d{1,2})0*)?$/.exec(String(value));
+  if (!match?.[1]) return null;
+  return BigInt(match[1]) * 100n + BigInt((match[2] ?? "").padEnd(2, "0"));
+}
+
+async function verifyMisticPayment(payment: Json, config: AppConfig): Promise<void> {
+  const providerId = String(payment.provider_transaction_id || payment.client_transaction_id);
+  const checked = await mistic(config, "/transactions/check", { transactionId: providerId });
+  const transaction = (checked.transaction || checked.data?.transaction || checked.data || {}) as Json;
+  if (transaction.transactionState !== "COMPLETO" || transaction.transactionType !== "DEPOSITO") return;
+
+  const expected = brlMinorUnits(payment.amount);
+  const received = brlMinorUnits(transaction.value);
+  if (expected === null || expected === 0n || received !== expected ||
+      String(payment.currency).toUpperCase() !== "BRL" ||
+      (transaction.currency != null && String(transaction.currency).toUpperCase() !== "BRL")) {
+    throw new SupabaseError("O valor ou a moeda não corresponde à encomenda.", 409);
+  }
+  if (transaction.transactionId != null && ![providerId, String(payment.client_transaction_id)].includes(String(transaction.transactionId))) {
+    throw new SupabaseError("A referência não corresponde à encomenda.", 409);
+  }
+  await rpc(config, "confirm_platform_payment", {
+    p_payment_id: payment.id,
+    p_provider_transaction_id: providerId,
+    p_verified_amount: String(transaction.value),
+    p_verified_currency: "BRL",
+    p_provider_payload: checked,
   });
 }
-async function misticWebhook(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const token=url.searchParams.get("token")||"";
-  if(token.length<32) return fail(res,401,"WEBHOOK_UNAUTHORIZED","Webhook token inválido.");
-  const payload=await body(req); const txId=String(payload.transactionId||"");
-  if(!txId) return fail(res,400,"INVALID_WEBHOOK","transactionId ausente.");
-  const rows=await db(config,`platform_payments?select=*&or=(provider_transaction_id.eq.${encodeURIComponent(txId)},client_transaction_id.eq.${encodeURIComponent(txId)})&limit=1`);
-  const payment=rows?.[0];
-  if(!payment||!payment.webhook_token_hash||!timingSafeEqual(Buffer.from(sha(token)),Buffer.from(String(payment.webhook_token_hash))))
-    return fail(res,401,"WEBHOOK_UNAUTHORIZED","Webhook não reconhecido.");
-  await db(config,"webhook_inbox",{method:"POST",headers:{"prefer":"resolution=ignore-duplicates"},body:JSON.stringify({source_adapter:"MISTIC_PAY",external_event_id:`${txId}:${String(payload.status||"UNKNOWN")}`,event_type:"TRANSACTION_STATUS",payload,signature_verified:false,processing_status:"RECEIVED"})}).catch(()=>{});
-  if(payload.status==="COMPLETO") await verifyMisticPayment(payment,config);
-  else if(["FALHA","CANCELADO"].includes(String(payload.status))) {
-    await db(config,`platform_payments?id=eq.${payment.id}&status=eq.PENDING`,{method:"PATCH",body:JSON.stringify({status:"FAILED",provider_payload:payload})});
+
+async function misticWebhook(req: IncomingMessage, res: ServerResponse, config: AppConfig, url: URL): Promise<void> {
+  const token = url.searchParams.get("token") ?? "";
+  if (token.length < 32) return fail(res, 401, "WEBHOOK_UNAUTHORIZED", "Webhook token inválido.");
+  const payload = await body(req);
+  const transactionId = String(payload.transactionId ?? "");
+  if (!transactionId) return fail(res, 400, "INVALID_WEBHOOK", "transactionId ausente.");
+
+  const hash = sha(token);
+  const rows = await db(config, `platform_payments?select=*&provider=eq.MISTIC_PAY&webhook_token_hash=eq.${hash}&limit=1`);
+  const payment = rows?.[0];
+  const storedHash = String(payment?.webhook_token_hash ?? "");
+  if (!payment || !/^[a-f0-9]{64}$/.test(storedHash) ||
+      !timingSafeEqual(Buffer.from(hash), Buffer.from(storedHash)) ||
+      ![payment.provider_transaction_id, payment.client_transaction_id].some(id => id != null && String(id) === transactionId)) {
+    return fail(res, 401, "WEBHOOK_UNAUTHORIZED", "Webhook não reconhecido.");
   }
-  json(res,200,{received:true});
+  await db(config, "webhook_inbox", {
+    method: "POST",
+    headers: { prefer: "resolution=ignore-duplicates" },
+    body: JSON.stringify({
+      source_adapter: "MISTIC_PAY",
+      external_event_id: `${transactionId}:${String(payload.status || "UNKNOWN")}`,
+      event_type: "TRANSACTION_STATUS",
+      payload,
+      signature_verified: false,
+      processing_status: "RECEIVED",
+    }),
+  }).catch(() => {});
+
+  // Only the provider's independently verified state can confirm the order.
+  if (payload.status === "COMPLETO") await verifyMisticPayment(payment, config);
+  json(res, 200, { received: true });
 }
 
 async function orderDetail(req:IncomingMessage,res:ServerResponse,config:AppConfig,url:URL):Promise<void> {
-  const {user}=await merchantContext(req,config);
+  const {user,merchant}=await merchantContext(req,config);
   const orderId=url.pathname.split("/").pop()||"";
   if(!/^[0-9a-f-]{36}$/i.test(orderId)) return fail(res,400,"INVALID_ORDER_ID","Identificador de encomenda inválido.");
-  const orders=await db(config,`platform_orders?select=*&id=eq.${orderId}&buyer_user_id=eq.${user.id}&limit=1`);
+  const orders=await db(config,`platform_orders?select=id,status,currency,base_currency,base_amount,discount_amount,final_amount_eur,amount_brl,fx_rate,created_at,paid_at&id=eq.${orderId}&buyer_user_id=eq.${user.id}&merchant_id=eq.${merchant.id}&limit=1`);
   const order=orders?.[0]; if(!order) return fail(res,404,"ORDER_NOT_FOUND","Encomenda não encontrada.");
   const [items,payments]=await Promise.all([
     db(config,`platform_order_items?select=id,tier_code,tier_name,quantity,unit_price_eur,discount_eur,final_price_eur&order_id=eq.${orderId}`),
-    db(config,`platform_payments?select=id,status,provider,amount,currency,pix_copy_paste,pix_qr_code_base64,pix_qr_code_url,confirmed_at,created_at&order_id=eq.${orderId}&order=created_at.desc&limit=1`)
+    db(config,`platform_payments?select=id,status,amount,currency,pix_copy_paste,pix_qr_code_base64,pix_qr_code_url,confirmed_at,created_at&order_id=eq.${orderId}&order=created_at.desc&limit=1`)
   ]);
   json(res,200,{data:{...order,items,payment:payments?.[0]||null}});
 }
